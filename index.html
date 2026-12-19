@@ -307,15 +307,21 @@
         let myTypingRef = null;
 
         /* =========================================================
-         *  Firebase Initialization (Loads from Vercel /api/config)
+         *  Firebase Initialization (Direct Config - No Env Needed)
          * ========================================================= */
+        const firebaseConfig = {
+            apiKey: "AIzaSyCBpqJjaX8C7wcsUqDsYGKovZmJCrwN6ck",
+            authDomain: "prothom-kotha-112cb.firebaseapp.com",
+            databaseURL: "https://prothom-kotha-112cb-default-rtdb.firebaseio.com",
+            projectId: "prothom-kotha-112cb",
+            storageBucket: "prothom-kotha-112cb.firebasestorage.app",
+            messagingSenderId: "776096812888",
+            appId: "1:776096812888:web:29a5aca6a1e7b94397df2d"
+        };
+
         async function initFirebase() {
             try {
-                const res = await fetch('/api/config');
-                if (!res.ok) throw new Error('Config fetch failed');
-                const firebaseConfig = await res.json();
-
-                if (firebaseConfig && firebaseConfig.apiKey && firebaseConfig.databaseURL) {
+                if (firebaseConfig && firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith("YOUR_") && firebaseConfig.databaseURL) {
                     firebase.initializeApp(firebaseConfig);
                     db = firebase.database();
 
@@ -328,11 +334,11 @@
                         onlineCount.textContent = (snap.numChildren() || 1).toLocaleString();
                     });
                 } else {
-                    onlineCount.textContent = 'Env missing';
+                    onlineCount.textContent = 'Add config';
                 }
             } catch (err) {
                 console.error('Firebase init error:', err);
-                onlineCount.textContent = 'Setup API';
+                onlineCount.textContent = 'Config err';
             }
         }
 
