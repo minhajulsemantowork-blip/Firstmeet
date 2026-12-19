@@ -92,7 +92,7 @@
                 <h1 class="font-bold text-base sm:text-lg leading-tight tracking-tight">First Meet</h1>
                 <p class="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                     <span class="w-2 h-2 rounded-full bg-emerald-500 inline-block live-pulse"></span>
-                    <span id="onlineCount">1,284</span> online now
+                    <span id="onlineCount">Connecting...</span> online now
                 </p>
             </div>
         </div>
@@ -255,45 +255,11 @@
         Notification
     </div>
 
+    <!-- Firebase SDKs (Compat v10 for easy single-file HTML usage) -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+
     <script>
-        /* =========================================================
-         *  Application State
-         * ========================================================= */
-        const state = {
-            myGender: 'male',       // 'male' | 'female'
-            targetGender: 'any',    // 'male' | 'female' | 'any'
-            connected: false,
-            partnerGender: null,
-            searchTimer: null,
-            replyTimer: null,
-            typingTimer: null,
-            messageCount: 0
-        };
-
-        // Simulated stranger replies based on gender (Banglish + English mix like twostrangers.bd)
-        const strangerReplies = {
-            male: [
-                "Hey! Ki obostha?",
-                "Hello bro, kotha theke bolcho?",
-                "Ki koro ekhon?",
-                "Dhaka tei thako naki baire?",
-                "Bore hoye bose achilam, tai dhuklam 😅",
-                "Haha nice! Porashona naki job?",
-                "Favorite movie ba series ki?",
-                "Rat jege thako naki regular ghumao?"
-            ],
-            female: [
-                "Hi! Kemon acho?",
-                "Hello! Ki koro?",
-                "Kotha theke?",
-                "Boring lagchilo tai ektu chat korte ashlam 😊",
-                "Oh nice! Ki niye porcho/kaj korcho?",
-                "Haha tai naki! Gaan shunte pochondo koro?",
-                "Cha naki coffee — konta beshi priyo?",
-                "Sotti bolte ekhane onek weird manush thake, tumi decent lagcho!"
-            ]
-        };
-
         /* =========================================================
          *  DOM Elements
          * ========================================================= */
@@ -318,18 +284,66 @@
         const toast = document.getElementById('toast');
 
         /* =========================================================
-         *  Theme & Online Counter
+         *  Application State
+         * ========================================================= */
+        const myId = 'u_' + Math.random().toString(36).substring(2, 11) + '_' + Date.now().toString(36);
+        const state = {
+            myGender: 'male',       // 'male' | 'female'
+            targetGender: 'any',    // 'male' | 'female' | 'any'
+            connected: false,
+            partnerGender: null,
+            roomId: null,
+            searching: false,
+            typingTimeout: null
+        };
+
+        // Firebase listener references for cleanup
+        let db = null;
+        let queueRef = null;
+        let matchListener = null;
+        let messagesRef = null;
+        let roomStatusRef = null;
+        let partnerTypingRef = null;
+        let myTypingRef = null;
+
+        /* =========================================================
+         *  Firebase Initialization (Loads from Vercel /api/config)
+         * ========================================================= */
+        async function initFirebase() {
+            try {
+                const res = await fetch('/api/config');
+                if (!res.ok) throw new Error('Config fetch failed');
+                const firebaseConfig = await res.json();
+
+                if (firebaseConfig && firebaseConfig.apiKey && firebaseConfig.databaseURL) {
+                    firebase.initializeApp(firebaseConfig);
+                    db = firebase.database();
+
+                    // Live Online Presence Counter
+                    const myPresenceRef = db.ref('presence/' + myId);
+                    myPresenceRef.set(true);
+                    myPresenceRef.onDisconnect().remove();
+
+                    db.ref('presence').on('value', (snap) => {
+                        onlineCount.textContent = (snap.numChildren() || 1).toLocaleString();
+                    });
+                } else {
+                    onlineCount.textContent = 'Env missing';
+                }
+            } catch (err) {
+                console.error('Firebase init error:', err);
+                onlineCount.textContent = 'Setup API';
+            }
+        }
+
+        /* =========================================================
+         *  Theme & Init
          * ========================================================= */
         themeToggle.addEventListener('click', () => {
             document.documentElement.classList.toggle('dark');
         });
 
-        // Subtle live online counter fluctuation
-        setInterval(() => {
-            const base = 1280;
-            const delta = Math.floor(Math.random() * 45) - 20;
-            onlineCount.textContent = (base + delta).toLocaleString();
-        }, 5000);
+        initFirebase();
 
         /* =========================================================
          *  Gender Filter Selection Logic
@@ -374,26 +388,20 @@
         });
 
         /* =========================================================
-         *  View Navigation & Matchmaking
+         *  UI Helpers
          * ========================================================= */
         function showToast(msg) {
             toast.textContent = msg;
             toast.classList.remove('opacity-0', 'pointer-events-none');
             setTimeout(() => {
                 toast.classList.add('opacity-0', 'pointer-events-none');
-            }, 2200);
+            }, 2400);
         }
 
         function formatFilterLabel(filter) {
             if (filter === 'male') return 'Male only';
             if (filter === 'female') return 'Female only';
             return 'Any Gender';
-        }
-
-        function clearTimers() {
-            clearTimeout(state.searchTimer);
-            clearTimeout(state.replyTimer);
-            clearTimeout(state.typingTimer);
         }
 
         function addSystemMessage(htmlText) {
@@ -408,9 +416,9 @@
             scrollToBottom();
         }
 
-        function addChatMessage(text, sender) {
+        function addChatMessage(text, sender, timestamp) {
             const isMe = sender === 'me';
-            const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const time = new Date(timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const wrapper = document.createElement('div');
             wrapper.className = `flex ${isMe ? 'justify-end' : 'justify-start'} msg-animate`;
 
@@ -419,7 +427,6 @@
                 ? "max-w-[80%] sm:max-w-[65%] px-4 py-2.5 rounded-2xl rounded-br-sm bg-indigo-600 text-white text-sm shadow-sm"
                 : "max-w-[80%] sm:max-w-[65%] px-4 py-2.5 rounded-2xl rounded-bl-sm bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-sm shadow-sm";
 
-            // Escape HTML to prevent XSS
             const safeText = text.replace(/[&<>"']/g, m => ({
                 '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
             })[m]);
@@ -441,74 +448,187 @@
         function setInputEnabled(enabled) {
             messageInput.disabled = !enabled;
             sendBtn.disabled = !enabled;
-            if (enabled) {
-                messageInput.focus();
-            }
+            if (enabled) messageInput.focus();
         }
 
-        function startMatching() {
-            clearTimers();
+        /* =========================================================
+         *  Real-Time Matchmaking & Room Logic (Firebase)
+         * ========================================================= */
+        async function cleanupCurrentSession(notifyPartner = true) {
+            clearTimeout(state.typingTimeout);
+            state.searching = false;
+
+            if (db) {
+                if (queueRef) {
+                    await queueRef.remove().catch(() => {});
+                    queueRef = null;
+                }
+                if (matchListener) {
+                    db.ref('matches/' + myId).off('value', matchListener);
+                    db.ref('matches/' + myId).remove().catch(() => {});
+                    matchListener = null;
+                }
+                if (messagesRef) {
+                    messagesRef.off();
+                    messagesRef = null;
+                }
+                if (partnerTypingRef) {
+                    partnerTypingRef.off();
+                    partnerTypingRef = null;
+                }
+                if (myTypingRef) {
+                    myTypingRef.set(false).catch(() => {});
+                    myTypingRef = null;
+                }
+                if (roomStatusRef) {
+                    if (notifyPartner && state.roomId) {
+                        await roomStatusRef.set('ended').catch(() => {});
+                    }
+                    roomStatusRef.off();
+                    roomStatusRef = null;
+                }
+            }
+
             state.connected = false;
-            state.messageCount = 0;
-            messagesContainer.innerHTML = '';
+            state.roomId = null;
+            state.partnerGender = null;
             typingIndicator.classList.add('hidden');
+        }
+
+        function joinRoom(roomId, partnerGender) {
+            state.searching = false;
+            state.connected = true;
+            state.roomId = roomId;
+            state.partnerGender = partnerGender;
+
+            // Update header UI
+            const isFemale = partnerGender === 'female';
+            partnerName.textContent = isFemale ? 'Stranger (Female)' : 'Stranger (Male)';
+            partnerStatus.innerHTML = `<span class="text-emerald-500 font-medium">● Connected</span> • Anonymous`;
+            partnerAvatar.className = isFemale
+                ? "w-9 h-9 rounded-full bg-pink-100 dark:bg-pink-500/20 flex items-center justify-center text-pink-600 dark:text-pink-400 flex-none"
+                : "w-9 h-9 rounded-full bg-indigo-100 dark:bg-indigo-500/20 flex items-center justify-center text-indigo-600 dark:text-indigo-400 flex-none";
+            partnerAvatar.innerHTML = isFemale
+                ? `<i class="fa-solid fa-venus text-sm"></i>`
+                : `<i class="fa-solid fa-mars text-sm"></i>`;
+
+            addSystemMessage(`You are now connected with a <b>${partnerGender}</b> stranger. Say hi! 👋`);
+            setInputEnabled(true);
+
+            // Listen for incoming messages
+            messagesRef = db.ref('rooms/' + roomId + '/messages');
+            messagesRef.on('child_added', (snap) => {
+                const msg = snap.val();
+                if (!msg) return;
+                addChatMessage(msg.text, msg.sender === myId ? 'me' : 'stranger', msg.ts);
+            });
+
+            // Listen for typing indicator
+            myTypingRef = db.ref('rooms/' + roomId + '/typing/' + myId);
+            myTypingRef.onDisconnect().set(false);
+
+            partnerTypingRef = db.ref('rooms/' + roomId + '/typing');
+            partnerTypingRef.on('value', (snap) => {
+                const data = snap.val() || {};
+                const someoneElseTyping = Object.keys(data).some(uid => uid !== myId && data[uid] === true);
+                if (someoneElseTyping && state.connected) {
+                    typingIndicator.classList.remove('hidden');
+                    scrollToBottom();
+                } else {
+                    typingIndicator.classList.add('hidden');
+                }
+            });
+
+            // Listen for room disconnect
+            roomStatusRef = db.ref('rooms/' + roomId + '/status');
+            roomStatusRef.onDisconnect().set('ended');
+            roomStatusRef.on('value', (snap) => {
+                if (snap.val() === 'ended' && state.connected) {
+                    state.connected = false;
+                    setInputEnabled(false);
+                    typingIndicator.classList.add('hidden');
+                    partnerName.textContent = 'Disconnected';
+                    partnerStatus.textContent = 'Stranger left the chat';
+                    addSystemMessage('Stranger has disconnected. Press <b>Next</b> to find someone new.');
+                }
+            });
+        }
+
+        async function startMatching() {
+            await cleanupCurrentSession(true);
+            messagesContainer.innerHTML = '';
             setInputEnabled(false);
 
-            // Header badge
             headerFilterBadge.classList.remove('hidden');
             headerFilterText.textContent = formatFilterLabel(state.targetGender);
 
-            // Partner searching UI
             partnerName.textContent = 'Searching...';
             partnerStatus.textContent = `Filter: ${formatFilterLabel(state.targetGender)}`;
             partnerAvatar.className = "w-9 h-9 rounded-full bg-slate-200 dark:bg-slate-800 flex items-center justify-center text-slate-500 animate-pulse flex-none";
             partnerAvatar.innerHTML = `<i class="fa-solid fa-magnifying-glass text-xs"></i>`;
 
-            addSystemMessage(`Searching for a <b>${state.targetGender === 'any' ? 'random stranger' : state.targetGender + ' stranger'}</b>...`);
+            if (!db) {
+                addSystemMessage(
+                    '⚠️ Firebase সেটআপ করা হয়নি! আসল মানুষের সাথে চ্যাট করতে Vercel Environment Variables-এ তোমার <b>Firebase Credentials</b> বসাও।'
+                );
+                return;
+            }
 
-            // Simulated matching delay (1.2s - 2.4s)
-            const delay = 1200 + Math.random() * 1200;
-            state.searchTimer = setTimeout(() => {
-                // Determine matched gender strictly respecting the user's filter
-                const matchedGender = state.targetGender === 'any'
-                    ? (Math.random() > 0.5 ? 'female' : 'male')
-                    : state.targetGender;
+            state.searching = true;
+            addSystemMessage(`Searching for a real <b>${state.targetGender === 'any' ? 'stranger' : state.targetGender + ' stranger'}</b>...`);
 
-                state.partnerGender = matchedGender;
-                state.connected = true;
+            // Check waiting queue for a compatible match
+            const qSnap = await db.ref('queue').once('value');
+            const waitingUsers = qSnap.val() || {};
+            let matchedUser = null;
 
-                const isFemale = matchedGender === 'female';
-                partnerName.textContent = isFemale ? 'Stranger (Female)' : 'Stranger (Male)';
-                partnerStatus.innerHTML = `<span class="text-emerald-500 font-medium">● Connected</span> • Anonymous`;
-                partnerAvatar.className = isFemale
-                    ? "w-9 h-9 rounded-full bg-pink-100 dark:bg-pink-500/20 flex items-center justify-center text-pink-600 dark:text-pink-400 flex-none"
-                    : "w-9 h-9 rounded-full bg-indigo-100 dark:bg-indigo-500/20 flex items-center justify-center text-indigo-600 dark:text-indigo-400 flex-none";
-                partnerAvatar.innerHTML = isFemale
-                    ? `<i class="fa-solid fa-venus text-sm"></i>`
-                    : `<i class="fa-solid fa-mars text-sm"></i>`;
+            for (const [uid, info] of Object.entries(waitingUsers)) {
+                if (uid === myId) continue;
+                const iWantThem = (state.targetGender === 'any' || state.targetGender === info.gender);
+                const theyWantMe = (info.target === 'any' || info.target === state.myGender);
+                if (iWantThem && theyWantMe) {
+                    matchedUser = { uid, ...info };
+                    break;
+                }
+            }
 
-                addSystemMessage(`You are now connected with a <b>${matchedGender}</b> stranger. Say hi! 👋`);
-                setInputEnabled(true);
-            }, delay);
-        }
+            if (matchedUser) {
+                // Remove matched user from queue & create a room
+                const roomId = 'r_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+                await db.ref('queue/' + matchedUser.uid).remove();
+                await db.ref('rooms/' + roomId).set({
+                    status: 'active',
+                    createdAt: firebase.database.ServerValue.TIMESTAMP
+                });
+                await db.ref('matches/' + matchedUser.uid).set({
+                    roomId: roomId,
+                    partnerGender: state.myGender
+                });
+                joinRoom(roomId, matchedUser.gender);
+            } else {
+                // No match found yet — add myself to queue and wait
+                queueRef = db.ref('queue/' + myId);
+                await queueRef.set({
+                    gender: state.myGender,
+                    target: state.targetGender,
+                    ts: firebase.database.ServerValue.TIMESTAMP
+                });
+                queueRef.onDisconnect().remove();
 
-        function simulateStrangerReply() {
-            if (!state.connected) return;
-            const pool = strangerReplies[state.partnerGender] || strangerReplies.male;
-            const replyText = pool[state.messageCount % pool.length];
-            state.messageCount++;
-
-            state.typingTimer = setTimeout(() => {
-                if (!state.connected) return;
-                typingIndicator.classList.remove('hidden');
-                scrollToBottom();
-
-                state.replyTimer = setTimeout(() => {
-                    typingIndicator.classList.add('hidden');
-                    if (!state.connected) return;
-                    addChatMessage(replyText, 'stranger');
-                }, 1200 + Math.random() * 1400);
-            }, 600);
+                const myMatchRef = db.ref('matches/' + myId);
+                matchListener = myMatchRef.on('value', (snap) => {
+                    const match = snap.val();
+                    if (match && match.roomId && state.searching) {
+                        myMatchRef.off('value', matchListener);
+                        myMatchRef.remove();
+                        if (queueRef) {
+                            queueRef.remove();
+                            queueRef = null;
+                        }
+                        joinRoom(match.roomId, match.partnerGender);
+                    }
+                });
+            }
         }
 
         /* =========================================================
@@ -526,30 +646,48 @@
             startMatching();
         });
 
-        changeFilterBtn.addEventListener('click', () => {
-            clearTimers();
-            state.connected = false;
-            typingIndicator.classList.add('hidden');
+        changeFilterBtn.addEventListener('click', async () => {
+            await cleanupCurrentSession(true);
             headerFilterBadge.classList.add('hidden');
             chatView.classList.add('hidden');
             chatView.classList.remove('flex');
             landingView.classList.remove('hidden');
         });
 
+        messageInput.addEventListener('input', () => {
+            if (!state.connected || !myTypingRef) return;
+            myTypingRef.set(true);
+            clearTimeout(state.typingTimeout);
+            state.typingTimeout = setTimeout(() => {
+                if (myTypingRef) myTypingRef.set(false);
+            }, 1500);
+        });
+
         chatForm.addEventListener('submit', (e) => {
             e.preventDefault();
             const text = messageInput.value.trim();
-            if (!text || !state.connected) return;
+            if (!text || !state.connected || !messagesRef) return;
 
-            addChatMessage(text, 'me');
+            messagesRef.push({
+                sender: myId,
+                text: text,
+                ts: firebase.database.ServerValue.TIMESTAMP
+            });
             messageInput.value = '';
-            simulateStrangerReply();
+            if (myTypingRef) myTypingRef.set(false);
         });
 
         emojiBtn.addEventListener('click', () => {
-            if (!state.connected) return;
-            addChatMessage('👋 Hi!', 'me');
-            simulateStrangerReply();
+            if (!state.connected || !messagesRef) return;
+            messagesRef.push({
+                sender: myId,
+                text: '👋 Hi!',
+                ts: firebase.database.ServerValue.TIMESTAMP
+            });
+        });
+
+        window.addEventListener('beforeunload', () => {
+            cleanupCurrentSession(true);
         });
     </script>
 </body>
